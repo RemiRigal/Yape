@@ -59,10 +59,24 @@ const sendToast = function(tab, type, message) {
     });
 }
 
+// Holt den CSRF-Token aus dem <meta name="csrf-token"> Tag der pyLoad-Startseite.
+// checkURLs/addPackage verlangen serverseitig zwingend POST, und POST wird ohne
+// gueltigen Token von pyload-ng mit 400 (CSRF) abgelehnt.
+const getCsrfToken = function() {
+    return fetch(`${origin}/`, { credentials: 'include' })
+        .then(response => response.text())
+        .then(html => {
+            const match = html.match(/<meta\s+name="csrf-token"\s+content="([^"]+)"/i);
+            return match ? match[1] : null;
+        })
+        .catch(() => null);
+}
+
 const downloadLink = function(info, tab) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 5000)
-    fetch(`${origin}/api/statusServer`, { signal: controller.signal })
+    // statusServer -> muss GET sein (server-seitig fest verdrahtet)
+    fetch(`${origin}/api/statusServer`, { signal: controller.signal, credentials: 'include' })
         .then(response => response.json())
         .then(json => {
             clearTimeout(timeoutId);
@@ -71,24 +85,39 @@ const downloadLink = function(info, tab) {
                 else sendToast(tab, 'error', `Server unreachable`);
                 return;
             }
-            fetch(`${origin}/api/checkURLs?urls=["${encodeURIComponent(info.linkUrl)}"]`)
-                .then(response => response.json())
-                .then(json => {
-                    if (json.hasOwnProperty('error')) {
-                        sendToast(tab, 'error', `Error checking url: ${json}`);
-                        return;
-                    }
-                    const safeName = encodeURIComponent(info.linkUrl.replace(/[^a-z0-9._\-]/gi, '_'));
-                    fetch(`${origin}/api/addPackage?name="${safeName}"&links=["${encodeURIComponent(info.linkUrl)}"]`)
-                        .then(response => response.json())
-                        .then(json => {
-                            if (json.hasOwnProperty('error')) {
-                                sendToast(tab, 'error', `Error requesting download: ${json}`);
-                                return;
-                            }
-                            sendToast(tab, 'success', 'Download added successfully');
-                        });
-                });
+            getCsrfToken().then(token => {
+                const csrfHeaders = token ? { 'X-CSRFToken': token, 'Content-type': 'application/x-www-form-urlencoded' } : { 'Content-type': 'application/x-www-form-urlencoded' };
+                // checkURLs -> muss POST sein (server-seitig fest verdrahtet)
+                fetch(`${origin}/api/checkURLs`, {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: csrfHeaders,
+                    body: `urls=["${encodeURIComponent(info.linkUrl)}"]`
+                })
+                    .then(response => response.json())
+                    .then(json => {
+                        if (json.hasOwnProperty('error')) {
+                            sendToast(tab, 'error', `Error checking url: ${json.error}`);
+                            return;
+                        }
+                        const safeName = encodeURIComponent(info.linkUrl.replace(/[^a-z0-9._\-]/gi, '_'));
+                        // addPackage -> muss POST sein (server-seitig fest verdrahtet)
+                        fetch(`${origin}/api/addPackage`, {
+                            method: 'POST',
+                            credentials: 'include',
+                            headers: csrfHeaders,
+                            body: `name="${safeName}"&links=["${encodeURIComponent(info.linkUrl)}"]`
+                        })
+                            .then(response => response.json())
+                            .then(json => {
+                                if (json.hasOwnProperty('error')) {
+                                    sendToast(tab, 'error', `Error requesting download: ${json.error}`);
+                                    return;
+                                }
+                                sendToast(tab, 'success', 'Download added successfully');
+                            });
+                    });
+            });
         })
         .catch(e => sendToast(tab, 'error', `Server unreachable`));
 }
