@@ -1,9 +1,20 @@
 let xhr = null;
 
+function getCsrfToken(callback) {
+    fetch(`${origin}/`, { credentials: 'include' })
+        .then(response => response.text())
+        .then(html => {
+            const match = html.match(/<meta\s+name="csrf-token"\s+content="([^"]+)"/i);
+            callback(match ? match[1] : null);
+        })
+        .catch(() => callback(null));
+}
+
+// statusServer ist server-seitig fest auf GET verdrahtet
 function getServerStatus(callback) {
     xhr = new XMLHttpRequest();
-    xhr.open('POST', `${origin}/api/statusServer`, true);
-    xhr.setRequestHeader('Content-type', 'application/x-www-form-urlencoded');
+    xhr.open('GET', `${origin}/api/statusServer`, true);
+    xhr.withCredentials = true;
     xhr.onreadystatechange = function() {
         if (xhr.readyState === 4) {
             try {
@@ -18,7 +29,7 @@ function getServerStatus(callback) {
                     if (callback) callback(false, true, 'Unauthorized', response);
                 } else if (response.hasOwnProperty('error')) {
                     if (callback) callback(false, false, response.error);
-                } else {  
+                } else {
                     if (callback) callback(false, false, null, response);
                 }
             } catch {
@@ -34,8 +45,10 @@ function getServerStatus(callback) {
 }
 
 function login(username, password, callback) {
+    // /api/login bleibt POST - laut Quellcode explizit von CSRF ausgenommen (csrf_exempt)
     let xhr = new XMLHttpRequest();
     xhr.open('POST', `${origin}/api/login`, true);
+    xhr.withCredentials = true;
     xhr.setRequestHeader('Content-type', 'application/x-www-form-urlencoded');
     xhr.onreadystatechange = function() {
         if (xhr.readyState === 4) {
@@ -53,10 +66,11 @@ function login(username, password, callback) {
     xhr.send(`username=${username}&password=${password}`);
 }
 
+// statusDownloads ist server-seitig fest auf GET verdrahtet
 function getStatusDownloads(callback) {
     let xhr = new XMLHttpRequest();
-    xhr.open('POST', `${origin}/api/statusDownloads`, true);
-    xhr.setRequestHeader('Content-type', 'application/x-www-form-urlencoded');
+    xhr.open('GET', `${origin}/api/statusDownloads`, true);
+    xhr.withCredentials = true;
     xhr.onreadystatechange = function() {
         if (xhr.readyState === 4) {
             const status = JSON.parse(xhr.responseText);
@@ -66,10 +80,11 @@ function getStatusDownloads(callback) {
     xhr.send();
 }
 
+// getQueueData ist server-seitig fest auf GET verdrahtet
 function getQueueData(callback) {
     let xhr = new XMLHttpRequest();
-    xhr.open('POST', `${origin}/api/getQueueData`, true);
-    xhr.setRequestHeader('Content-type', 'application/x-www-form-urlencoded');
+    xhr.open('GET', `${origin}/api/getQueueData`, true);
+    xhr.withCredentials = true;
     xhr.onreadystatechange = function() {
         if (xhr.readyState === 4) {
             const queueData = JSON.parse(xhr.responseText);
@@ -85,10 +100,11 @@ function getQueueData(callback) {
     xhr.send();
 }
 
+// getConfigValue ist server-seitig fest auf GET verdrahtet
 function getLimitSpeedStatus(callback) {
     let xhr = new XMLHttpRequest();
-    xhr.open('POST', `${origin}/api/getConfigValue?category="download"&option="limit_speed"`, true);
-    xhr.setRequestHeader('Content-type', 'application/x-www-form-urlencoded');
+    xhr.open('GET', `${origin}/api/getConfigValue?category="download"&option="limit_speed"`, true);
+    xhr.withCredentials = true;
     xhr.onreadystatechange = function() {
         if (xhr.readyState === 4) {
             const limitSpeed = JSON.parse(xhr.responseText).toLowerCase() === 'true';
@@ -98,46 +114,61 @@ function getLimitSpeedStatus(callback) {
     xhr.send();
 }
 
+// setConfigValue verlangt serverseitig POST -> braucht CSRF-Token
 function setLimitSpeedStatus(limitSpeed, callback) {
-    let xhr = new XMLHttpRequest();
-    xhr.open('POST', `${origin}/api/setConfigValue?category="download"&option="limit_speed"&value="${limitSpeed}"`, true);
-    xhr.setRequestHeader('Content-type', 'application/x-www-form-urlencoded');
-    xhr.onreadystatechange = function() {
-        if (xhr.readyState === 4) {
-            const success = JSON.parse(xhr.responseText);
-            if (callback) callback(success);
-        }
-    }
-    xhr.send();
-}
-
-function addPackage(name, url, callback) {
-    let xhr = new XMLHttpRequest();
-    xhr.open('POST', `${origin}/api/addPackage`, true);
-    xhr.setRequestHeader('Content-type', 'application/x-www-form-urlencoded');
-    xhr.onreadystatechange = function() {
-        if (xhr.readyState === 4) {
-            const response = JSON.parse(xhr.responseText);
-            if (response.hasOwnProperty('error')) {
-                if (callback) callback(false, response.error);
-            } else {
-                if (callback) callback(true);
+    getCsrfToken(function(token) {
+        let xhr = new XMLHttpRequest();
+        xhr.open('POST', `${origin}/api/setConfigValue`, true);
+        xhr.withCredentials = true;
+        xhr.setRequestHeader('Content-type', 'application/x-www-form-urlencoded');
+        if (token) xhr.setRequestHeader('X-CSRFToken', token);
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState === 4) {
+                const success = JSON.parse(xhr.responseText);
+                if (callback) callback(success);
             }
         }
-    }
-    const safeName = name.replace(/[^a-z0-9._\-]/gi, '_');
-    xhr.send(`name="${encodeURIComponent(safeName)}"&links=["${encodeURIComponent(url)}"]`);
+        xhr.send(`category="download"&option="limit_speed"&value="${limitSpeed}"`);
+    });
 }
 
-function checkURL(url, callback) {
-    let xhr = new XMLHttpRequest();
-    xhr.open('POST', `${origin}/api/checkURLs`, true);
-    xhr.setRequestHeader('Content-type', 'application/x-www-form-urlencoded');
-    xhr.onreadystatechange = function() {
-        if (xhr.readyState === 4) {
-            const response = JSON.parse(xhr.responseText);
-            if (callback) callback(!response.hasOwnProperty('BasePlugin') && !response.hasOwnProperty('error'));
+// addPackage verlangt serverseitig POST -> braucht CSRF-Token
+function addPackage(name, url, callback) {
+    const safeName = name.replace(/[^a-z0-9._\-]/gi, '_');
+    getCsrfToken(function(token) {
+        let xhr = new XMLHttpRequest();
+        xhr.open('POST', `${origin}/api/addPackage`, true);
+        xhr.withCredentials = true;
+        xhr.setRequestHeader('Content-type', 'application/x-www-form-urlencoded');
+        if (token) xhr.setRequestHeader('X-CSRFToken', token);
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState === 4) {
+                const response = JSON.parse(xhr.responseText);
+                if (response.hasOwnProperty('error')) {
+                    if (callback) callback(false, response.error);
+                } else {
+                    if (callback) callback(true);
+                }
+            }
         }
-    }
-    xhr.send(`urls=["${encodeURIComponent(url)}"]`);
+        xhr.send(`name="${encodeURIComponent(safeName)}"&links=["${encodeURIComponent(url)}"]`);
+    });
+}
+
+// checkURLs verlangt serverseitig POST -> braucht CSRF-Token
+function checkURL(url, callback) {
+    getCsrfToken(function(token) {
+        let xhr = new XMLHttpRequest();
+        xhr.open('POST', `${origin}/api/checkURLs`, true);
+        xhr.withCredentials = true;
+        xhr.setRequestHeader('Content-type', 'application/x-www-form-urlencoded');
+        if (token) xhr.setRequestHeader('X-CSRFToken', token);
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState === 4) {
+                const response = JSON.parse(xhr.responseText);
+                if (callback) callback(!response.hasOwnProperty('BasePlugin') && !response.hasOwnProperty('error'));
+            }
+        }
+        xhr.send(`urls=["${encodeURIComponent(url)}"]`);
+    });
 }
